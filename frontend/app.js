@@ -92,6 +92,14 @@ async function loadBundles() {
     list.replaceChildren(el("div", { class: "msg err" }, "Could not load bundles. Check your internet and refresh."));
   }
 }
+// Turns a collection point name into a Google Maps link (no API key needed)
+function pointLink(point) {
+  return el("a", {
+    href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(point),
+    target: "_blank",
+    rel: "noopener",
+  }, point);
+}
 
 function bundleCard(b) {
   const me = getName();
@@ -101,7 +109,7 @@ function bundleCard(b) {
   return el("div", { class: "card row" },
     el("div", {},
       el("div", { class: "big" }, `${b.qty} × ${b.item}`),
-      el("div", { class: "meta" }, `At ${b.point}` + (b.claimedBy ? ` · claimed by ${b.claimedBy}` : ""))),
+      el("div", { class: "meta" }, "At ", pointLink(b.point), (b.claimedBy ? ` · claimed by ${b.claimedBy}` : "") + (b.forShelter ? ` · for ${b.forShelter}` : ""))),
     el("div", { class: "who" }, el("span", { class: "pill " + b.status }, b.status), ...actions)
   );
 }
