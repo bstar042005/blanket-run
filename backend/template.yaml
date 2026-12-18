@@ -1,3 +1,4 @@
+
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: Blanket Run backend
@@ -5,7 +6,7 @@ Description: Blanket Run backend
 Parameters:
   ClaimLimitSeconds:
     Type: Number
-    Default: 10800   # 3 hours. Use 120 only while testing
+    Default: 10800
     Description: How long a claim can stay undelivered before it is released
 
 Globals:
@@ -43,6 +44,7 @@ Resources:
       Handler: shelters.handler
       Policies:
         - DynamoDBCrudPolicy: {TableName: !Ref RequestsTable}
+        - DynamoDBCrudPolicy: {TableName: !Ref BundlesTable}
       Events:
         List:
           Type: HttpApi
@@ -86,7 +88,7 @@ Resources:
         - DynamoDBCrudPolicy: {TableName: !Ref BundlesTable}
       Events:
         Every15Minutes:
-          Type: Schedule   # SAM creates the EventBridge rule and permission
+          Type: Schedule
           Properties:
             Schedule: rate(15 minutes)
 
