@@ -1,0 +1,211 @@
+const app = document.getElementById("app");
+
+// ---------- helpers ----------
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid !== null && kid !== undefined) node.append(kid);   // text is never treated as HTML
+  }
+  return node;
+}
+
+async function api(path, method = "GET", body) {
+  const res = await fetch(API + path, {
+    method,
+    headers: body ? { "content-type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((data && data.error) || "Something went wrong. Please try again.");
+  return data;
+}
+
+const getName = () => { try { return localStorage.getItem("br-name") || ""; } catch (e) { return ""; } };
+const setName = (n) => { try { localStorage.setItem("br-name", n); } catch (e) {} };
+
+function banner(text, kind) {
+  const box = document.getElementById("banner");
+  if (!box) return;
+  box.replaceChildren(text ? el("div", { class: "msg " + kind, role: "status" }, text) : "");
+}
+
+function nameBox() {
+  const input = el("input", { id: "who", placeholder: "Your name", value: getName() });
+  input.addEventListener("input", () => setName(input.value.trim()));
+  return el("div", { class: "card who" }, el("label", { for: "who" }, "Your name"), input);
+}
+
+function needName() {
+  const n = (document.getElementById("who").value || "").trim();
+  if (!n) { banner("Please type your name first.", "err"); return null; }
+  setName(n);
+  return n;
+}
+
+// ---------- views ----------
+function home() {
+  app.replaceChildren(
+    el("h2", {}, "Warm blankets, to the right place"),
+    el("p", { class: "sub" }, "Collection points list what they have. Shelters say what they need. Volunteers claim a pickup and deliver it."),
+    el("div", { class: "tiles" },
+      el("a", { class: "card tile", href: "#bundles" }, el("div", { class: "big" }, "I'm a volunteer"), el("div", { class: "meta" }, "See bundles, claim one, mark it delivered")),
+      el("a", { class: "card tile", href: "#requests" }, el("div", { class: "big" }, "I'm a shelter"), el("div", { class: "meta" }, "Tell volunteers what you need")),
+    )
+  );
+}
+
+async function bundles() {
+  app.replaceChildren(
+    el("h2", {}, "Bundles"),
+    el("p", { class: "sub" }, "Stock at collection points. Claim a bundle to pick it up."),
+    nameBox(),
+    el("div", { id: "banner" }),
+    el("div", { id: "list" }, el("p", { class: "empty" }, "Loading…")),
+    el("h2", {}, "Add a bundle"),
+    bundleForm()
+  );
+  await loadBundles();
+}
+
+async function loadBundles() {
+  const list = document.getElementById("list");
+  try {
+    const items = await api("/bundles");
+    const order = { available: 0, claimed: 1, delivered: 2 };
+    items.sort((a, b) => order[a.status] - order[b.status] || a.point.localeCompare(b.point));
+    list.replaceChildren(...(items.length ? items.map(bundleCard) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
+  } catch (e) {
+    list.replaceChildren(el("div", { class: "msg err" }, "Could not load bundles. Check your internet and refresh."));
+  }
+}
+
+function bundleCard(b) {
+  const me = getName();
+  const actions = [];
+  if (b.status === "available") actions.push(actionBtn("Claim", "", b, "claim", "Claimed! It is yours to pick up."));
+  if (b.status === "claimed" && b.claimedBy === me && me) actions.push(actionBtn("Mark delivered", "go", b, "deliver", "Marked delivered. Thank you!"));
+  return el("div", { class: "card row" },
+    el("div", {},
+      el("div", { class: "big" }, `${b.qty} × ${b.item}`),
+      el("div", { class: "meta" }, `At ${b.point}` + (b.claimedBy ? ` · claimed by ${b.claimedBy}` : ""))),
+    el("div", { class: "who" }, el("span", { class: "pill " + b.status }, b.status), ...actions)
+  );
+}
+
+function actionBtn(label, cls, b, action, okText) {
+  const btn = el("button", { class: cls });
+  btn.textContent = label;
+  btn.addEventListener("click", async () => {
+    const name = needName();
+    if (!name) return;
+    btn.disabled = true;
+    try {
+      await api(`/bundles/${encodeURIComponent(b.id)}/${action}`, "POST", { name });
+      banner(okText, "ok");
+    } catch (e) {
+      banner(e.message, "err");
+    }
+    await loadBundles();       // always refresh so you see the latest status
+  });
+  return btn;
+}
+
+function bundleForm() {
+  return formFor([["point", "Collection point", "text"], ["item", "Item (blanket, jacket…)", "text"], ["qty", "How many", "number"]],
+    "Add bundle", async (v) => { await api("/bundles", "POST", v); banner("Bundle added.", "ok"); await loadBundles(); });
+}
+
+async function requests() {
+  app.replaceChildren(
+    el("h2", {}, "Shelter requests"),
+    el("p", { class: "sub" }, "What nearby shelters need right now."),
+    el("div", { id: "banner" }),
+    el("div", { id: "list" }, el("p", { class: "empty" }, "Loading…")),
+    el("h2", { id: "formTitle" }, "Add a request"),
+    requestForm()
+  );
+  await loadRequests();
+}
+
+let editingId = null;
+
+async function loadRequests() {
+  const list = document.getElementById("list");
+  try {
+    const items = await api("/requests");
+    items.sort((a, b) => a.shelter.localeCompare(b.shelter));
+    list.replaceChildren(...(items.length ? items.map(requestCard) : [el("p", { class: "empty" }, "No requests yet.")]));
+  } catch (e) {
+    list.replaceChildren(el("div", { class: "msg err" }, "Could not load requests. Check your internet and refresh."));
+  }
+}
+
+function requestCard(r) {
+  const edit = el("button", { class: "alt" });
+  edit.textContent = "Change";
+  edit.addEventListener("click", () => {
+    editingId = r.id;
+    const f = document.getElementById("reqform");
+    for (const k of ["shelter", "item", "qty"]) f.querySelector(`[name="${k}"]`).value = r[k];
+    document.getElementById("formTitle").textContent = "Change this request";
+    f.scrollIntoView({ behavior: "smooth" });
+  });
+  return el("div", { class: "card row" },
+    el("div", {}, el("div", { class: "big" }, `${r.qty} × ${r.item}`), el("div", { class: "meta" }, `Needed at ${r.shelter}`)),
+    edit);
+}
+
+function requestForm() {
+  const f = formFor([["shelter", "Shelter name", "text"], ["item", "Item needed", "text"], ["qty", "How many", "number"]],
+    "Save request", async (v) => {
+      if (editingId) v.id = editingId;
+      await api("/requests", "POST", v);
+      editingId = null;
+      document.getElementById("formTitle").textContent = "Add a request";
+      banner("Request saved.", "ok");
+      await loadRequests();
+    });
+  f.id = "reqform";
+  return f;
+}
+
+function numField(name, type) {
+  const props = { name, type, required: "" };
+  if (type === "number") { props.min = "1"; props.step = "1"; }
+  return el("input", props);
+}
+
+function formFor(fields, submitText, onSubmit) {
+  const form = el("form", { class: "card" },
+    ...fields.map(([name, label, type]) => el("label", {}, label, numField(name, type))),
+    el("button", { type: "submit" }, submitText));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = form.querySelector("button");
+    const values = {};
+    for (const [name, , type] of fields) {
+      const raw = form.querySelector(`[name="${name}"]`).value.trim();
+      values[name] = type === "number" ? Number(raw) : raw;
+    }
+    btn.disabled = true;
+    try { await onSubmit(values); form.reset(); }
+    catch (e) { banner(e.message, "err"); }
+    btn.disabled = false;
+  });
+  return form;
+}
+
+// ---------- routing ----------
+function route() {
+  const view = (location.hash || "#home").slice(1);
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.dataset.view === view));
+  ({ bundles, requests }[view] || home)();
+}
+window.addEventListener("hashchange", route);
+route();
