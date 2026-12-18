@@ -45,11 +45,8 @@ def handler(event, context):
 
     # Warn volunteers if the requested quantity was reduced
     if previous and int(qty) < int(previous["qty"]):
-        warning = (
-            f"Request changed: {shelter} now needs {qty} x {item}. "
-            "Please check with the shelter before delivery."
-        )
-        warn_claimed_bundles(request_id, warning)
+        warning = f"Shelter now needs only {qty}."
+        warn_oversized_claimed_bundles(request_id, warning, qty)
 
     elif previous and int(qty) > int(previous["qty"]):
         clear_claimed_bundle_warnings(request_id)
@@ -57,7 +54,7 @@ def handler(event, context):
     return reply(200, record)
 
 
-def warn_claimed_bundles(request_id, warning):
+def warn_oversized_claimed_bundles(request_id, warning, request_qty):
     scan_kwargs = {
         "FilterExpression": (
             Attr("requestId").eq(request_id) &
@@ -69,11 +66,17 @@ def warn_claimed_bundles(request_id, warning):
         response = bundles_table.scan(**scan_kwargs)
 
         for bundle in response.get("Items", []):
-            bundles_table.update_item(
-                Key={"id": bundle["id"]},
-                UpdateExpression="SET requestWarning = :warning",
-                ExpressionAttributeValues={":warning": warning},
-            )
+            if int(bundle["qty"]) > int(request_qty):
+                bundles_table.update_item(
+                    Key={"id": bundle["id"]},
+                    UpdateExpression="SET requestWarning = :warning",
+                    ExpressionAttributeValues={":warning": warning},
+                )
+            elif "requestWarning" in bundle:
+                bundles_table.update_item(
+                    Key={"id": bundle["id"]},
+                    UpdateExpression="REMOVE requestWarning",
+                )
 
         if "LastEvaluatedKey" not in response:
             break
@@ -95,6 +98,29 @@ def clear_claimed_bundle_warnings(request_id):
             bundles_table.update_item(
                 Key={"id": bundle["id"]},
                 UpdateExpression="REMOVE requestWarning",
+            )
+
+        if "LastEvaluatedKey" not in response:
+            break
+
+        scan_kwargs["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+def warn_claimed_bundles(request_id, warning):
+    scan_kwargs = {
+        "FilterExpression": (
+            Attr("requestId").eq(request_id) &
+            Attr("status").eq("claimed")
+        )
+    }
+
+    while True:
+        response = bundles_table.scan(**scan_kwargs)
+
+        for bundle in response.get("Items", []):
+            bundles_table.update_item(
+                Key={"id": bundle["id"]},
+                UpdateExpression="SET requestWarning = :warning",
+                ExpressionAttributeValues={":warning": warning},
             )
 
         if "LastEvaluatedKey" not in response:
