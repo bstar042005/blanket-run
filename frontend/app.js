@@ -55,22 +55,71 @@ function needName() {
   return n;
 }
 
+// ---------- impact counters ----------
+// Adds up qty per status: delivered, available (waiting), claimed (on the way)
+function computeImpact(items) {
+  const totals = { delivered: 0, available: 0, claimed: 0 };
+  for (const b of items) {
+    if (b.status in totals) totals[b.status] += Number(b.qty) || 0;
+  }
+  return totals;
+}
+
+function impactCards(t) {
+  const card = (value, label) =>
+    el("div", { class: "card impact-card" },
+      el("div", { class: "big" }, String(value)),
+      el("div", { class: "meta" }, label));
+  return [
+    card(t.delivered, "Items delivered"),
+    card(t.available, "Items waiting"),
+    card(t.claimed, "Items on the way"),
+  ];
+}
+
+// The box that sits at the top of the home and bundles screens
+function impactBox() {
+  return el("div", { id: "impact", class: "impact", "aria-live": "polite" },
+    ...impactCards({ delivered: "–", available: "–", claimed: "–" }));
+}
+
+// Fills the box (if it is on screen) from a list of bundles
+function renderImpact(items) {
+  const box = document.getElementById("impact");
+  if (!box) return;
+  box.replaceChildren(...impactCards(computeImpact(items)));
+}
+
+// Used by the home screen, which has no bundle list of its own
+async function loadImpact() {
+  try {
+    const response = await api("/bundles");
+    const items = Array.isArray(response) ? response : (response?.value || []);
+    renderImpact(items);
+  } catch (e) {
+    // keep whatever numbers are showing; the next refresh will try again
+  }
+}
+
 // ---------- views ----------
 function home() {
   app.replaceChildren(
     el("h2", {}, "Warm blankets, to the right place"),
     el("p", { class: "sub" }, "Collection points list what they have. Shelters say what they need. Volunteers claim a pickup and deliver it."),
+    impactBox(),
     el("div", { class: "tiles" },
       el("a", { class: "card tile", href: "#bundles" }, el("div", { class: "big" }, "I'm a volunteer"), el("div", { class: "meta" }, "See bundles, claim one, mark it delivered")),
       el("a", { class: "card tile", href: "#requests" }, el("div", { class: "big" }, "I'm a shelter"), el("div", { class: "meta" }, "Tell volunteers what you need")),
     )
   );
+  loadImpact();
 }
 
 async function bundles() {
   app.replaceChildren(
     el("h2", {}, "Bundles"),
     el("p", { class: "sub" }, "Stock at collection points. Claim a bundle to pick it up."),
+    impactBox(),
     nameBox(),
     el("div", { id: "banner" }),
     el("div", { id: "list" }, el("p", { class: "empty" }, "Loading…")),
@@ -85,6 +134,7 @@ async function loadBundles() {
   try {
     const response = await api("/bundles");
     const items = Array.isArray(response) ? response : (response?.value || []);
+    renderImpact(items);   // same data as the list below, so the numbers always match it
     const order = { available: 0, claimed: 1, delivered: 2 };
     items.sort((a, b) => order[a.status] - order[b.status] || a.point.localeCompare(b.point));
     list.replaceChildren(...(items.length ? items.map(bundleCard) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
@@ -261,7 +311,7 @@ function stopRefresh() {
 
 function startRefresh(view) {
   stopRefresh();
-  const load = view === "bundles" ? loadBundles : loadRequests;
+  const load = view === "bundles" ? loadBundles : view === "requests" ? loadRequests : loadImpact;
   refreshTimer = setInterval(() => {
     if (document.hidden) return;            // tab is in the background
     if (inflight > 0) return;               // a request is still running
@@ -277,7 +327,8 @@ function route() {
   stopRefresh();                            // leaving a screen stops its timer
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.dataset.view === view));
   ({ bundles, requests }[view] || home)();
-  if (view === "bundles" || view === "requests") startRefresh(view);
+  // home refreshes its counters too, so every screen with counters stays current
+  startRefresh(view === "bundles" || view === "requests" ? view : "home");
 }
 window.addEventListener("hashchange", route);
 route();
