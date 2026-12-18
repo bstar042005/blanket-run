@@ -76,7 +76,8 @@ async function bundles() {
 async function loadBundles() {
   const list = document.getElementById("list");
   try {
-    const items = await api("/bundles");
+    const response = await api("/bundles");
+    const items = Array.isArray(response) ? response : (response?.value || []);
     const order = { available: 0, claimed: 1, delivered: 2 };
     items.sort((a, b) => order[a.status] - order[b.status] || a.point.localeCompare(b.point));
     list.replaceChildren(...(items.length ? items.map(bundleCard) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
@@ -138,15 +139,43 @@ let editingId = null;
 async function loadRequests() {
   const list = document.getElementById("list");
   try {
-    const items = await api("/requests");
+    const response = await api("/requests");
+    const items = Array.isArray(response) ? response : (response?.value || []);
+    const bundleResponse = await api("/bundles");
+    const bundles = Array.isArray(bundleResponse)
+      ? bundleResponse
+      : (bundleResponse?.value || []);
     items.sort((a, b) => a.shelter.localeCompare(b.shelter));
-    list.replaceChildren(...(items.length ? items.map(requestCard) : [el("p", { class: "empty" }, "No requests yet.")]));
+    list.replaceChildren(...(items.length ? items.map(r => requestCard(r, bundles)) : [el("p", { class: "empty" }, "No requests yet.")]));
   } catch (e) {
     list.replaceChildren(el("div", { class: "msg err" }, "Could not load requests. Check your internet and refresh."));
   }
 }
 
-function requestCard(r) {
+  function requestCard(r, bundles) {
+      const normalizeItem = (item) =>
+    String(item || "").toLowerCase().replace(/\s+/g, "");
+
+  const matchingBundles = bundles.filter(
+    b => normalizeItem(b.item) === normalizeItem(r.item)
+  );
+
+  const available = matchingBundles
+    .filter(b => b.status === "available")
+    .reduce((sum, b) => sum + Number(b.qty || 0), 0);
+
+  const claimed = matchingBundles
+    .filter(b => b.status === "claimed")
+    .reduce((sum, b) => sum + Number(b.qty || 0), 0);
+
+  const delivered = matchingBundles
+    .filter(b => b.status === "delivered")
+    .reduce((sum, b) => sum + Number(b.qty || 0), 0);
+
+  const stillNeeded = Math.max(
+    0,
+    Number(r.qty || 0) - claimed - delivered
+  );
   const edit = el("button", { class: "alt" });
   edit.textContent = "Change";
   edit.addEventListener("click", () => {
@@ -156,28 +185,16 @@ function requestCard(r) {
     document.getElementById("formTitle").textContent = "Change this request";
     f.scrollIntoView({ behavior: "smooth" });
   });
-
-  const cancel = el("button", { class: "alt" });
-  cancel.textContent = "Cancel";
-  cancel.addEventListener("click", async () => {
-    if (!confirm("Cancel this request?")) return;
-    cancel.disabled = true;
-    try {
-      await api(`/requests/${encodeURIComponent(r.id)}`, "DELETE");
-      if (editingId === r.id) {          // stop editing a request that no longer exists
-        editingId = null;
-        document.getElementById("formTitle").textContent = "Add a request";
-      }
-      banner("Request cancelled.", "ok");
-    } catch (e) {
-      banner(e.message, "err");          // e.g. "This request is already gone"
-    }
-    await loadRequests();
-  });
-
-  return el("div", { class: "card row" },
-    el("div", {}, el("div", { class: "big" }, `${r.qty} × ${r.item}`), el("div", { class: "meta" }, `Needed at ${r.shelter}`)),
-    el("div", { class: "who" }, edit, cancel));
+   return el("div", { class: "card row" },
+  el("div", {},
+    el("div", { class: "big" }, `${r.qty} × ${r.item}`),
+    el("div", { class: "meta" }, `Needed at ${r.shelter}`),
+    el("div", { class: "meta" },
+      `Available now: ${available} · Claimed: ${claimed} · Still needed: ${stillNeeded}`
+    )
+  ),
+  edit
+);
 }
 
 function requestForm() {
