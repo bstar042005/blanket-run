@@ -33,3 +33,4 @@ input { font:inherit; padding:10px; border:1px solid var(--line); border-radius:
 .tiles { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); }
 .tile { text-decoration:none; color:inherit; }
 .tile:hover { border-color:var(--blue); }
+.meta a { color: var(--blue); font-weight: 600; }
