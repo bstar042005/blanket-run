@@ -2,6 +2,12 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: Blanket Run backend
 
+Parameters:
+  ClaimLimitSeconds:
+    Type: Number
+    Default: 10800   # 3 hours. Use 120 only while testing
+    Description: How long a claim can stay undelivered before it is released
+
 Globals:
   Function:
     Runtime: python3.14
@@ -67,6 +73,22 @@ Resources:
         Deliver:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Path: '/bundles/{id}/deliver', Method: POST}
+
+  ReleaseExpiredFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: release_expired.handler
+      Timeout: 30
+      Environment:
+        Variables:
+          CLAIM_LIMIT_SECONDS: !Ref ClaimLimitSeconds
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref BundlesTable}
+      Events:
+        Every15Minutes:
+          Type: Schedule   # SAM creates the EventBridge rule and permission
+          Properties:
+            Schedule: rate(15 minutes)
 
 Outputs:
   ApiUrl:
