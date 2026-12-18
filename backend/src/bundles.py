@@ -1,4 +1,5 @@
 import os
+import time
 import uuid
 
 import boto3
@@ -42,9 +43,15 @@ def claim(event):
         return reply(400, {"error": "Send your name"})
     return change(
         event,
-        update="SET #s = :new, claimedBy = :name",
+        # claimedAt (epoch seconds) lets the scheduled Lambda find stale claims
+        update="SET #s = :new, claimedBy = :name, claimedAt = :now",
         condition="#s = :old",
-        values={":new": "claimed", ":old": "available", ":name": name},
+        values={
+            ":new": "claimed",
+            ":old": "available",
+            ":name": name,
+            ":now": int(time.time()),
+        },
         error="Sorry, this bundle is not available",
     )
 
