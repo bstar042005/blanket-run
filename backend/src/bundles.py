@@ -1,4 +1,5 @@
 import os
+import time
 import uuid
 
 import boto3
@@ -42,8 +43,14 @@ def claim(event):
     if not name:
         return reply(400, {"error": "Send your name"})
 
-    update = "SET #s = :new, claimedBy = :name"
-    values = {":new": "claimed", ":old": "available", ":name": name}
+    # claimedAt (epoch seconds) lets the scheduled Lambda find stale claims
+    update = "SET #s = :new, claimedBy = :name, claimedAt = :now"
+    values = {
+        ":new": "claimed",
+        ":old": "available",
+        ":name": name,
+        ":now": int(time.time()),
+    }
 
     # Optional: which shelter request this claim is for
     request_id = clean_text(body.get("requestId"))
