@@ -14,16 +14,23 @@ function el(tag, props = {}, ...kids) {
   return node;
 }
 
+let inflight = 0;   // how many API calls are running right now
+
 async function api(path, method = "GET", body) {
-  const res = await fetch(API + path, {
-    method,
-    headers: body ? { "content-type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  let data = null;
-  try { data = await res.json(); } catch (e) {}
-  if (!res.ok) throw new Error((data && data.error) || "Something went wrong. Please try again.");
-  return data;
+  inflight++;
+  try {
+    const res = await fetch(API + path, {
+      method,
+      headers: body ? { "content-type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error((data && data.error) || "Something went wrong. Please try again.");
+    return data;
+  } finally {
+    inflight--;
+  }
 }
 
 const getName = () => { try { return localStorage.getItem("br-name") || ""; } catch (e) { return ""; } };
@@ -76,16 +83,27 @@ async function bundles() {
 async function loadBundles() {
   const list = document.getElementById("list");
   try {
-    const [items, reqs] = await Promise.all([
+    const [response, reqResponse] = await Promise.all([
       api("/bundles"),
       api("/requests").catch(() => []),
     ]);
+    const items = Array.isArray(response) ? response : (response?.value || []);
+    const reqs = Array.isArray(reqResponse) ? reqResponse : (reqResponse?.value || []);
     const order = { available: 0, claimed: 1, delivered: 2 };
     items.sort((a, b) => order[a.status] - order[b.status] || a.point.localeCompare(b.point));
     list.replaceChildren(...(items.length ? items.map(b => bundleCard(b, reqs)) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
   } catch (e) {
     list.replaceChildren(el("div", { class: "msg err" }, "Could not load bundles. Check your internet and refresh."));
   }
+}
+
+// Turns a collection point name into a Google Maps link (no API key needed)
+function pointLink(point) {
+  return el("a", {
+    href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(point),
+    target: "_blank",
+    rel: "noopener",
+  }, point);
 }
 
 function bundleCard(b, reqs = []) {
@@ -113,7 +131,7 @@ function bundleCard(b, reqs = []) {
   return el("div", { class: "card row" },
     el("div", {},
       el("div", { class: "big" }, `${b.qty} × ${b.item}`),
-      el("div", { class: "meta" }, `At ${b.point}` + (b.claimedBy ? ` · claimed by ${b.claimedBy}` : "") + (b.forShelter ? ` · for ${b.forShelter}` : ""))),
+      el("div", { class: "meta" }, "At ", pointLink(b.point), (b.claimedBy ? ` · claimed by ${b.claimedBy}` : "") + (b.forShelter ? ` · for ${b.forShelter}` : ""))),
     el("div", { class: "who" }, el("span", { class: "pill " + b.status }, b.status), ...actions)
   );
 }
@@ -158,15 +176,30 @@ let editingId = null;
 async function loadRequests() {
   const list = document.getElementById("list");
   try {
-    const items = await api("/requests");
+    const response = await api("/requests");
+    const items = Array.isArray(response) ? response : (response?.value || []);
+    const bundleResponse = await api("/bundles");
+    const allBundles = Array.isArray(bundleResponse) ? bundleResponse : (bundleResponse?.value || []);
     items.sort((a, b) => a.shelter.localeCompare(b.shelter));
-    list.replaceChildren(...(items.length ? items.map(requestCard) : [el("p", { class: "empty" }, "No requests yet.")]));
+    list.replaceChildren(...(items.length ? items.map(r => requestCard(r, allBundles)) : [el("p", { class: "empty" }, "No requests yet.")]));
   } catch (e) {
     list.replaceChildren(el("div", { class: "msg err" }, "Could not load requests. Check your internet and refresh."));
   }
 }
 
-function requestCard(r) {
+function requestCard(r, allBundles) {
+  const normalizeItem = (item) => String(item || "").toLowerCase().replace(/\s+/g, "");
+
+  const matchingBundles = allBundles.filter(b => normalizeItem(b.item) === normalizeItem(r.item));
+  const sumFor = (status) => matchingBundles
+    .filter(b => b.status === status)
+    .reduce((sum, b) => sum + Number(b.qty || 0), 0);
+
+  const available = sumFor("available");
+  const claimed = sumFor("claimed");
+  const delivered = sumFor("delivered");
+  const stillNeeded = Math.max(0, Number(r.qty || 0) - claimed - delivered);
+
   const edit = el("button", { class: "alt" });
   edit.textContent = "Change";
   edit.addEventListener("click", () => {
@@ -177,27 +210,14 @@ function requestCard(r) {
     f.scrollIntoView({ behavior: "smooth" });
   });
 
-  const cancel = el("button", { class: "alt" });
-  cancel.textContent = "Cancel";
-  cancel.addEventListener("click", async () => {
-    if (!confirm("Cancel this request?")) return;
-    cancel.disabled = true;
-    try {
-      await api(`/requests/${encodeURIComponent(r.id)}`, "DELETE");
-      if (editingId === r.id) {          // stop editing a request that no longer exists
-        editingId = null;
-        document.getElementById("formTitle").textContent = "Add a request";
-      }
-      banner("Request cancelled.", "ok");
-    } catch (e) {
-      banner(e.message, "err");          // e.g. "This request is already gone"
-    }
-    await loadRequests();
-  });
-
   return el("div", { class: "card row" },
-    el("div", {}, el("div", { class: "big" }, `${r.qty} × ${r.item}`), el("div", { class: "meta" }, `Needed at ${r.shelter}`)),
-    el("div", { class: "who" }, edit, cancel));
+    el("div", {},
+      el("div", { class: "big" }, `${r.qty} × ${r.item}`),
+      el("div", { class: "meta" }, `Needed at ${r.shelter}`),
+      el("div", { class: "meta" }, `Available now: ${available} · Claimed: ${claimed} · Still needed: ${stillNeeded}`)
+    ),
+    edit
+  );
 }
 
 function requestForm() {
@@ -240,11 +260,35 @@ function formFor(fields, submitText, onSubmit) {
   return form;
 }
 
+// ---------- auto-refresh ----------
+let refreshTimer = null;
+
+function stopRefresh() {
+  clearInterval(refreshTimer);
+  refreshTimer = null;
+}
+
+function startRefresh(view) {
+  stopRefresh();
+  const load = view === "bundles" ? loadBundles : loadRequests;
+  refreshTimer = setInterval(() => {
+    if (document.hidden) return;            // tab is in the background
+    if (inflight > 0) return;               // a request is still running
+    const a = document.activeElement;
+    if (a && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)) return;   // user is typing or choosing
+    if (view === "requests" && editingId) return;   // user is changing a request
+    load();                                 // only the list is replaced, so banners stay
+  }, 5000);
+}
+
 // ---------- routing ----------
 function route() {
   const view = (location.hash || "#home").slice(1);
+  stopRefresh();                            // leaving a screen stops its timer
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.dataset.view === view));
   ({ bundles, requests }[view] || home)();
+  if (view === "bundles" || view === "requests") startRefresh(view);
 }
+
 window.addEventListener("hashchange", route);
 route();
