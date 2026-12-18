@@ -132,16 +132,21 @@ async function bundles() {
 async function loadBundles() {
   const list = document.getElementById("list");
   try {
-    const response = await api("/bundles");
+    const [response, reqResponse] = await Promise.all([
+      api("/bundles"),
+      api("/requests").catch(() => []),
+    ]);
     const items = Array.isArray(response) ? response : (response?.value || []);
+    const reqs = Array.isArray(reqResponse) ? reqResponse : (reqResponse?.value || []);
     renderImpact(items);   // same data as the list below, so the numbers always match it
     const order = { available: 0, claimed: 1, delivered: 2 };
     items.sort((a, b) => order[a.status] - order[b.status] || a.point.localeCompare(b.point));
-    list.replaceChildren(...(items.length ? items.map(bundleCard) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
+    list.replaceChildren(...(items.length ? items.map(b => bundleCard(b, reqs)) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
   } catch (e) {
     list.replaceChildren(el("div", { class: "msg err" }, "Could not load bundles. Check your internet and refresh."));
   }
 }
+
 // Turns a collection point name into a Google Maps link (no API key needed)
 function pointLink(point) {
   return el("a", {
@@ -151,11 +156,28 @@ function pointLink(point) {
   }, point);
 }
 
-function bundleCard(b) {
+function bundleCard(b, reqs = []) {
   const me = getName();
   const actions = [];
-  if (b.status === "available") actions.push(actionBtn("Claim", "", b, "claim", "Claimed! It is yours to pick up."));
+
+  if (b.status === "available") {
+    // Requests asking for the same item (ignoring upper/lower case)
+    const matches = reqs.filter(r => r.item.toLowerCase() === b.item.toLowerCase());
+    let pick = null;
+    if (matches.length) {
+      pick = el("select", { "aria-label": "Which shelter is this for?" },
+        el("option", { value: "" }, "Which shelter is this for? (optional)"),
+        ...matches.map(r => el("option", { value: r.id }, `${r.shelter} (needs ${r.qty})`)));
+      actions.push(pick);
+    }
+    actions.push(actionBtn("Claim", "", b, "claim", "Claimed! It is yours to pick up.", () => {
+      const chosen = pick && matches.find(r => r.id === pick.value);
+      return chosen ? { requestId: chosen.id, shelter: chosen.shelter } : {};
+    }));
+  }
+
   if (b.status === "claimed" && b.claimedBy === me && me) actions.push(actionBtn("Mark delivered", "go", b, "deliver", "Marked delivered. Thank you!"));
+
   return el("div", { class: "card row" },
     el("div", {},
       el("div", { class: "big" }, `${b.qty} × ${b.item}`),
@@ -164,7 +186,7 @@ function bundleCard(b) {
   );
 }
 
-function actionBtn(label, cls, b, action, okText) {
+function actionBtn(label, cls, b, action, okText, extra) {
   const btn = el("button", { class: cls });
   btn.textContent = label;
   btn.addEventListener("click", async () => {
@@ -172,7 +194,7 @@ function actionBtn(label, cls, b, action, okText) {
     if (!name) return;
     btn.disabled = true;
     try {
-      await api(`/bundles/${encodeURIComponent(b.id)}/${action}`, "POST", { name });
+      await api(`/bundles/${encodeURIComponent(b.id)}/${action}`, "POST", { name, ...(extra ? extra() : {}) });
       banner(okText, "ok");
     } catch (e) {
       banner(e.message, "err");
@@ -207,40 +229,27 @@ async function loadRequests() {
     const response = await api("/requests");
     const items = Array.isArray(response) ? response : (response?.value || []);
     const bundleResponse = await api("/bundles");
-    const bundles = Array.isArray(bundleResponse)
-      ? bundleResponse
-      : (bundleResponse?.value || []);
+    const allBundles = Array.isArray(bundleResponse) ? bundleResponse : (bundleResponse?.value || []);
     items.sort((a, b) => a.shelter.localeCompare(b.shelter));
-    list.replaceChildren(...(items.length ? items.map(r => requestCard(r, bundles)) : [el("p", { class: "empty" }, "No requests yet.")]));
+    list.replaceChildren(...(items.length ? items.map(r => requestCard(r, allBundles)) : [el("p", { class: "empty" }, "No requests yet.")]));
   } catch (e) {
     list.replaceChildren(el("div", { class: "msg err" }, "Could not load requests. Check your internet and refresh."));
   }
 }
 
-  function requestCard(r, bundles) {
-      const normalizeItem = (item) =>
-    String(item || "").toLowerCase().replace(/\s+/g, "");
+function requestCard(r, allBundles) {
+  const normalizeItem = (item) => String(item || "").toLowerCase().replace(/\s+/g, "");
 
-  const matchingBundles = bundles.filter(
-    b => normalizeItem(b.item) === normalizeItem(r.item)
-  );
-
-  const available = matchingBundles
-    .filter(b => b.status === "available")
+  const matchingBundles = allBundles.filter(b => normalizeItem(b.item) === normalizeItem(r.item));
+  const sumFor = (status) => matchingBundles
+    .filter(b => b.status === status)
     .reduce((sum, b) => sum + Number(b.qty || 0), 0);
 
-  const claimed = matchingBundles
-    .filter(b => b.status === "claimed")
-    .reduce((sum, b) => sum + Number(b.qty || 0), 0);
+  const available = sumFor("available");
+  const claimed = sumFor("claimed");
+  const delivered = sumFor("delivered");
+  const stillNeeded = Math.max(0, Number(r.qty || 0) - claimed - delivered);
 
-  const delivered = matchingBundles
-    .filter(b => b.status === "delivered")
-    .reduce((sum, b) => sum + Number(b.qty || 0), 0);
-
-  const stillNeeded = Math.max(
-    0,
-    Number(r.qty || 0) - claimed - delivered
-  );
   const edit = el("button", { class: "alt" });
   edit.textContent = "Change";
   edit.addEventListener("click", () => {
@@ -250,16 +259,15 @@ async function loadRequests() {
     document.getElementById("formTitle").textContent = "Change this request";
     f.scrollIntoView({ behavior: "smooth" });
   });
-   return el("div", { class: "card row" },
-  el("div", {},
-    el("div", { class: "big" }, `${r.qty} × ${r.item}`),
-    el("div", { class: "meta" }, `Needed at ${r.shelter}`),
-    el("div", { class: "meta" },
-      `Available now: ${available} · Claimed: ${claimed} · Still needed: ${stillNeeded}`
-    )
-  ),
-  edit
-);
+
+  return el("div", { class: "card row" },
+    el("div", {},
+      el("div", { class: "big" }, `${r.qty} × ${r.item}`),
+      el("div", { class: "meta" }, `Needed at ${r.shelter}`),
+      el("div", { class: "meta" }, `Available now: ${available} · Claimed: ${claimed} · Still needed: ${stillNeeded}`)
+    ),
+    edit
+  );
 }
 
 function requestForm() {
@@ -301,6 +309,7 @@ function formFor(fields, submitText, onSubmit) {
   });
   return form;
 }
+
 // ---------- auto-refresh ----------
 let refreshTimer = null;
 
@@ -321,6 +330,7 @@ function startRefresh(view) {
     load();                                 // only the list is replaced, so banners stay
   }, 5000);
 }
+
 // ---------- routing ----------
 function route() {
   const view = (location.hash || "#home").slice(1);
@@ -330,5 +340,6 @@ function route() {
   // home refreshes its counters too, so every screen with counters stays current
   startRefresh(view === "bundles" || view === "requests" ? view : "home");
 }
+
 window.addEventListener("hashchange", route);
 route();
