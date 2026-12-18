@@ -18,7 +18,7 @@ Resources:
     Properties:
       CorsConfiguration:
         AllowOrigins: ['*']
-        AllowMethods: [GET, POST]
+        AllowMethods: [GET, POST, DELETE]
         AllowHeaders: [content-type]
 
   RequestsTable:
@@ -41,6 +41,9 @@ Resources:
         List:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Path: /requests, Method: GET}
+        Remove:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: '/requests/{id}', Method: DELETE}
         Save:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Path: /requests, Method: POST}
