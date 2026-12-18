@@ -14,16 +14,23 @@ function el(tag, props = {}, ...kids) {
   return node;
 }
 
+let inflight = 0;   // how many API calls are running right now
+
 async function api(path, method = "GET", body) {
-  const res = await fetch(API + path, {
-    method,
-    headers: body ? { "content-type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  let data = null;
-  try { data = await res.json(); } catch (e) {}
-  if (!res.ok) throw new Error((data && data.error) || "Something went wrong. Please try again.");
-  return data;
+  inflight++;
+  try {
+    const res = await fetch(API + path, {
+      method,
+      headers: body ? { "content-type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error((data && data.error) || "Something went wrong. Please try again.");
+    return data;
+  } finally {
+    inflight--;
+  }
 }
 
 const getName = () => { try { return localStorage.getItem("br-name") || ""; } catch (e) { return ""; } };
@@ -219,12 +226,33 @@ function formFor(fields, submitText, onSubmit) {
   });
   return form;
 }
+// ---------- auto-refresh ----------
+let refreshTimer = null;
 
+function stopRefresh() {
+  clearInterval(refreshTimer);
+  refreshTimer = null;
+}
+
+function startRefresh(view) {
+  stopRefresh();
+  const load = view === "bundles" ? loadBundles : loadRequests;
+  refreshTimer = setInterval(() => {
+    if (document.hidden) return;            // tab is in the background
+    if (inflight > 0) return;               // a request is still running
+    const a = document.activeElement;
+    if (a && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)) return;   // user is typing or choosing
+    if (view === "requests" && editingId) return;   // user is changing a request
+    load();                                 // only the list is replaced, so banners stay
+  }, 5000);
+}
 // ---------- routing ----------
 function route() {
   const view = (location.hash || "#home").slice(1);
+  stopRefresh();                            // leaving a screen stops its timer
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("active", a.dataset.view === view));
   ({ bundles, requests }[view] || home)();
+  if (view === "bundles" || view === "requests") startRefresh(view);
 }
 window.addEventListener("hashchange", route);
 route();
