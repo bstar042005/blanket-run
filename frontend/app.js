@@ -76,29 +76,49 @@ async function bundles() {
 async function loadBundles() {
   const list = document.getElementById("list");
   try {
-    const items = await api("/bundles");
+    const [items, reqs] = await Promise.all([
+      api("/bundles"),
+      api("/requests").catch(() => []),
+    ]);
     const order = { available: 0, claimed: 1, delivered: 2 };
     items.sort((a, b) => order[a.status] - order[b.status] || a.point.localeCompare(b.point));
-    list.replaceChildren(...(items.length ? items.map(bundleCard) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
+    list.replaceChildren(...(items.length ? items.map(b => bundleCard(b, reqs)) : [el("p", { class: "empty" }, "No bundles yet. Add the first one below.")]));
   } catch (e) {
     list.replaceChildren(el("div", { class: "msg err" }, "Could not load bundles. Check your internet and refresh."));
   }
 }
 
-function bundleCard(b) {
+function bundleCard(b, reqs = []) {
   const me = getName();
   const actions = [];
-  if (b.status === "available") actions.push(actionBtn("Claim", "", b, "claim", "Claimed! It is yours to pick up."));
+
+  if (b.status === "available") {
+    // Requests asking for the same item (ignoring upper/lower case)
+    const matches = reqs.filter(r => r.item.toLowerCase() === b.item.toLowerCase());
+    let pick = null;
+    if (matches.length) {
+      pick = el("select", { "aria-label": "Which shelter is this for?" },
+        el("option", { value: "" }, "Which shelter is this for? (optional)"),
+        ...matches.map(r => el("option", { value: r.id }, `${r.shelter} (needs ${r.qty})`)));
+      actions.push(pick);
+    }
+    actions.push(actionBtn("Claim", "", b, "claim", "Claimed! It is yours to pick up.", () => {
+      const chosen = pick && matches.find(r => r.id === pick.value);
+      return chosen ? { requestId: chosen.id, shelter: chosen.shelter } : {};
+    }));
+  }
+
   if (b.status === "claimed" && b.claimedBy === me && me) actions.push(actionBtn("Mark delivered", "go", b, "deliver", "Marked delivered. Thank you!"));
+
   return el("div", { class: "card row" },
     el("div", {},
       el("div", { class: "big" }, `${b.qty} × ${b.item}`),
-      el("div", { class: "meta" }, `At ${b.point}` + (b.claimedBy ? ` · claimed by ${b.claimedBy}` : ""))),
+      el("div", { class: "meta" }, `At ${b.point}` + (b.claimedBy ? ` · claimed by ${b.claimedBy}` : "") + (b.forShelter ? ` · for ${b.forShelter}` : ""))),
     el("div", { class: "who" }, el("span", { class: "pill " + b.status }, b.status), ...actions)
   );
 }
 
-function actionBtn(label, cls, b, action, okText) {
+function actionBtn(label, cls, b, action, okText, extra) {
   const btn = el("button", { class: cls });
   btn.textContent = label;
   btn.addEventListener("click", async () => {
@@ -106,7 +126,7 @@ function actionBtn(label, cls, b, action, okText) {
     if (!name) return;
     btn.disabled = true;
     try {
-      await api(`/bundles/${encodeURIComponent(b.id)}/${action}`, "POST", { name });
+      await api(`/bundles/${encodeURIComponent(b.id)}/${action}`, "POST", { name, ...(extra ? extra() : {}) });
       banner(okText, "ok");
     } catch (e) {
       banner(e.message, "err");

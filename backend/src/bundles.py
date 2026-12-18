@@ -37,14 +37,26 @@ def add(event):
 
 
 def claim(event):
-    name = clean_text(read_body(event).get("name"))
+    body = read_body(event)
+    name = clean_text(body.get("name"))
     if not name:
         return reply(400, {"error": "Send your name"})
+
+    update = "SET #s = :new, claimedBy = :name"
+    values = {":new": "claimed", ":old": "available", ":name": name}
+
+    # Optional: which shelter request this claim is for
+    request_id = clean_text(body.get("requestId"))
+    if request_id:
+        update += ", requestId = :rid, forShelter = :shelter"
+        values[":rid"] = request_id
+        values[":shelter"] = clean_text(body.get("shelter"))
+
     return change(
         event,
-        update="SET #s = :new, claimedBy = :name",
+        update=update,
         condition="#s = :old",
-        values={":new": "claimed", ":old": "available", ":name": name},
+        values=values,
         error="Sorry, this bundle is not available",
     )
 
