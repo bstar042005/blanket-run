@@ -179,10 +179,14 @@ function bundleCard(b, reqs = []) {
   if (b.status === "claimed" && b.claimedBy === me && me) actions.push(actionBtn("Mark delivered", "go", b, "deliver", "Marked delivered. Thank you!"));
 
   return el("div", { class: "card row" },
-    el("div", {},
-      el("div", { class: "big" }, `${b.qty} × ${b.item}`),
-      el("div", { class: "meta" }, "At ", pointLink(b.point), (b.claimedBy ? ` · claimed by ${b.claimedBy}` : "") + (b.forShelter ? ` · for ${b.forShelter}` : ""))),
-    el("div", { class: "who" }, el("span", { class: "pill " + b.status }, b.status), ...actions)
+  el("div", {},
+    el("div", { class: "big" }, `${b.qty} × ${b.item}`),
+    el("div", { class: "meta" }, "At ", pointLink(b.point), (b.claimedBy ? ` · claimed by ${b.claimedBy}` : "") + (b.forShelter ? ` · for ${b.forShelter}` : "")),
+    ...(b.requestWarning && b.claimedBy === me && b.status === "claimed"
+      ? [el("div", { class: "meta" }, "WARNING: " + b.requestWarning)]
+      : [])
+  ),
+  el("div", { class: "who" }, el("span", { class: "pill " + b.status }, b.status), ...actions)
   );
 }
 
@@ -237,6 +241,7 @@ async function loadRequests() {
   }
 }
 
+
 function requestCard(r, allBundles) {
   const normalizeItem = (item) => String(item || "").toLowerCase().replace(/\s+/g, "");
 
@@ -255,20 +260,46 @@ function requestCard(r, allBundles) {
   edit.addEventListener("click", () => {
     editingId = r.id;
     const f = document.getElementById("reqform");
-    for (const k of ["shelter", "item", "qty"]) f.querySelector(`[name="${k}"]`).value = r[k];
+    for (const k of ["shelter", "item", "qty"]) {
+      f.querySelector(`[name="${k}"]`).value = r[k];
+    }
     document.getElementById("formTitle").textContent = "Change this request";
     f.scrollIntoView({ behavior: "smooth" });
+  });
+
+  const cancel = el("button", { class: "alt" });
+  cancel.textContent = "Cancel";
+  cancel.addEventListener("click", async () => {
+    if (!confirm("Cancel this request?")) return;
+
+    cancel.disabled = true;
+    try {
+      await api(`/requests/${encodeURIComponent(r.id)}`, "DELETE");
+
+      if (editingId === r.id) {
+        editingId = null;
+        document.getElementById("formTitle").textContent = "Add a request";
+      }
+
+      banner("Request cancelled.", "ok");
+    } catch (e) {
+      banner(e.message, "err");
+    }
+
+    await loadRequests();
   });
 
   return el("div", { class: "card row" },
     el("div", {},
       el("div", { class: "big" }, `${r.qty} × ${r.item}`),
       el("div", { class: "meta" }, `Needed at ${r.shelter}`),
-      el("div", { class: "meta" }, `Available now: ${available} · Claimed: ${claimed} · Still needed: ${stillNeeded}`)
+      el("div", { class: "meta" },
+        `Available now: ${available} · Claimed: ${claimed} · Still needed: ${stillNeeded}`)
     ),
-    edit
+    el("div", { class: "who" }, edit, cancel)
   );
 }
+
 
 function requestForm() {
   const f = formFor([["shelter", "Shelter name", "text"], ["item", "Item needed", "text"], ["qty", "How many", "number"]],
