@@ -156,9 +156,28 @@ function requestCard(r) {
     document.getElementById("formTitle").textContent = "Change this request";
     f.scrollIntoView({ behavior: "smooth" });
   });
+
+  const cancel = el("button", { class: "alt" });
+  cancel.textContent = "Cancel";
+  cancel.addEventListener("click", async () => {
+    if (!confirm("Cancel this request?")) return;
+    cancel.disabled = true;
+    try {
+      await api(`/requests/${encodeURIComponent(r.id)}`, "DELETE");
+      if (editingId === r.id) {          // stop editing a request that no longer exists
+        editingId = null;
+        document.getElementById("formTitle").textContent = "Add a request";
+      }
+      banner("Request cancelled.", "ok");
+    } catch (e) {
+      banner(e.message, "err");          // e.g. "This request is already gone"
+    }
+    await loadRequests();
+  });
+
   return el("div", { class: "card row" },
     el("div", {}, el("div", { class: "big" }, `${r.qty} × ${r.item}`), el("div", { class: "meta" }, `Needed at ${r.shelter}`)),
-    edit);
+    el("div", { class: "who" }, edit, cancel));
 }
 
 function requestForm() {
