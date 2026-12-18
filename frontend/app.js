@@ -271,21 +271,17 @@ function requestCard(r, allBundles) {
   cancel.textContent = "Cancel";
   cancel.addEventListener("click", async () => {
     if (!confirm("Cancel this request?")) return;
-
     cancel.disabled = true;
     try {
       await api(`/requests/${encodeURIComponent(r.id)}`, "DELETE");
-
       if (editingId === r.id) {
         editingId = null;
         document.getElementById("formTitle").textContent = "Add a request";
       }
-
       banner("Request cancelled.", "ok");
     } catch (e) {
       banner(e.message, "err");
     }
-
     await loadRequests();
   });
 
