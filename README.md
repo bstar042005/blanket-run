@@ -29,6 +29,7 @@ Quick access to the original `#bundles` and `#requests` screens is also preserve
 - **Donor Dashboard:** City-filtered collection points, *Other Location* support, donation submission (`Blanket`, `Jacket`, `Sweater`, `Other`), and donation history
 - **Shelter Dashboard:** Create/edit/cancel requests with urgency (`Low`, `Medium`, `High`), required-by date, and live `available / claimed / remaining` tracking
 - **Volunteer Dashboard & Matching:** Automatic matching by item type, quantity, city, distance, and urgency, with atomic pickup claims (`HTTP 409` on duplicate claim), `picked_up` / `delivered` lifecycle, notifications, and an interactive **Leaflet + OpenStreetMap** route map
+- **Expired Claim Release:** Scheduled AWS Lambda automatically releases unclaimed deliveries left in `claimed` state past the configured limit (`ClaimLimitSeconds`, default 3 hours)
 - **Auto-Refresh:** Active views refresh every 5 seconds without interrupting typing or form edits
 
 ## Architecture
@@ -36,27 +37,49 @@ Quick access to the original `#bundles` and `#requests` screens is also preserve
 ```mermaid
 flowchart LR
     U["Browser<br/>(phone or laptop)"]
-    AMP["AWS Amplify<br/>static website<br/>HTML, CSS, JS"]
-    API["Amazon API Gateway<br/>HTTP API"]
-    LS["AWS Lambda<br/>shelters.handler"]
-    LB["AWS Lambda<br/>bundles.handler"]
+    AMP["AWS Amplify Gen 3<br/>static site (HTML, CSS, JS)"]
+    API["Amazon API Gateway<br/>HTTP API (CORS *)"]
+    EB["Amazon EventBridge<br/>rate(15 minutes)"]
+
+    LA["Lambda: auth.handler"]
+    LC["Lambda: collection_points.handler"]
+    LS["Lambda: shelters.handler"]
+    LB["Lambda: bundles.handler"]
+    LM["Lambda: matching.handler"]
+    LR["Lambda: release_expired.handler"]
+
+    TU[("DynamoDB<br/>UsersTable")]
+    TC[("DynamoDB<br/>CollectionPointsTable")]
     TR[("DynamoDB<br/>RequestsTable")]
     TB[("DynamoDB<br/>BundlesTable")]
 
-    U -- "1. loads the page" --> AMP
-    U -- "2. fetch JSON" --> API
+    U -- "1. loads app" --> AMP
+    U -- "2. fetch JSON + JWT" --> API
+
+    API -- "/auth/*" --> LA
+    API -- "/collection-points" --> LC
     API -- "/requests" --> LS
     API -- "/bundles" --> LB
+    API -- "/matches" --> LM
+    EB -- "scheduled trigger" --> LR
+
+    LA --> TU
+    LC --> TC
     LS --> TR
+    LS --> TB
     LB --> TB
+    LM -. "read" .-> TR
+    LM -. "read" .-> TB
+    LR --> TB
 ```
 
-1. The browser loads the static site from Amplify.
-2. The page calls the API Gateway HTTP API with `fetch`.
-3. API Gateway routes `/requests` to the shelters Lambda and `/bundles` to the bundles Lambda.
-4. Each Lambda reads and writes its own DynamoDB table.
+1. The browser loads the static site from AWS Amplify Gen 3 over HTTPS.
+2. The frontend calls the API Gateway HTTP API using `fetch`.
+3. API Gateway routes each endpoint to its dedicated Python 3.14 Lambda function.
+4. Each Lambda reads and writes only the DynamoDB tables granted by its scoped IAM policy.
+5. Amazon EventBridge invokes `release_expired.handler` every 15 minutes to free stale claims.
 
-The whole backend is defined in `backend/template.yaml` (AWS SAM / CloudFormation), so it can be recreated with two commands.
+The entire backend is defined as infrastructure-as-code in `backend/template.yaml` (AWS SAM / CloudFormation).
 
 ## How double claims are prevented
 
@@ -65,47 +88,47 @@ Two volunteers can tap **Claim** on the same bundle at the same moment. A normal
 ```python
 table.update_item(
     Key={"id": bundle_id},
-    UpdateExpression="SET #s = :new, claimedBy = :name",
+    UpdateExpression="SET #s = :new, claimedBy = :name, claimedAt = :now",
     ConditionExpression="#s = :old",            # only if still "available"
     ExpressionAttributeNames={"#s": "status"},
-    ExpressionAttributeValues={":new": "claimed", ":old": "available", ":name": name},
+    ExpressionAttributeValues={":new": "claimed", ":old": "available", ":name": name, ":now": now},
     ReturnValues="ALL_NEW",
 )
 ```
 
-If the bundle is no longer `available`, DynamoDB raises `ConditionalCheckFailedException` and the API returns **HTTP 409** with the message "Sorry, this bundle is not available". The first volunteer wins, and the second sees the message and a refreshed list.
+If the bundle is no longer `available`, DynamoDB raises `ConditionalCheckFailedException` and the API returns **HTTP 409** with the message `"Sorry, this bundle is not available"`. The first volunteer wins, and the second sees the message and a refreshed list.
 
-"Mark delivered" uses the same pattern with the condition `#s = :old AND claimedBy = :name`, so only the volunteer who claimed a bundle can deliver it. Cancelling a request uses `attribute_exists(id)` and returns 404 if it is already gone.
+`POST /bundles/{id}/pickup` and `POST /bundles/{id}/deliver` use the same conditional-write pattern (`claimedBy = :name`), so only the volunteer who claimed a bundle can mark it picked up or delivered. Cancelling a request uses `attribute_exists(id)` and returns `404` if it is already gone, while warning volunteers whose claimed bundles were linked to that request.
 
 ## API
 
-Base URL: the `ApiUrl` output of the deployed stack. All responses are JSON.
+Base URL: the `ApiUrl` output of the deployed stack (`https://o6zymtdp5m.execute-api.ap-south-1.amazonaws.com`). All responses are JSON.
 
 | Method and path | Purpose | Errors |
 |---|---|---|
 | `GET /bundles` | List bundles | none |
 | `POST /bundles` | Add a bundle `{point, item, qty, ...}` | 400 invalid input |
 | `POST /bundles/{id}/claim` | Claim `{name}`, optional `{requestId, shelter, volunteerId}` | 400 no name, **409** not available |
-| `POST /bundles/{id}/pickup` | Mark picked up `{name}` | 400 no name, 409 not claimed or wrong volunteer |
-| `POST /bundles/{id}/deliver` | Mark delivered `{name}` | 400 no name, 409 not claimed or wrong volunteer |
+| `POST /bundles/{id}/pickup` | Mark picked up `{name}` | 400 no name, **409** not claimed or wrong volunteer |
+| `POST /bundles/{id}/deliver` | Mark delivered `{name}` | 400 no name, **409** not claimed/picked_up or wrong volunteer |
 | `GET /requests` | List shelter requests | none |
 | `POST /requests` | Add/update a request `{shelter, item, qty, urgency?, requiredBy?, location?}` | 400 invalid input |
-| `DELETE /requests/{id}` | Cancel a request | 404 already gone |
+| `DELETE /requests/{id}` | Cancel a request (warns linked claimed bundles) | 404 already gone |
 | `POST /auth/signup` | Register Donor, Volunteer, or Shelter | 400 validation, 409 duplicate email |
 | `POST /auth/login` | Log in and receive JWT token | 401 invalid credentials |
 | `GET /auth/me` | Fetch current user profile | 401 unauthorized |
 | `POST /auth/profile` | Update user profile | 401 unauthorized |
 | `GET /collection-points` | List collection points (optional `?city=`) | none |
 | `POST /collection-points` | Add a collection point | 400 invalid input |
-| `GET /matches` | Ranked donation-to-shelter matches | none |
+| `GET /matches` | Ranked donation-to-shelter matches (urgency, qty, city, distance) | none |
 
 ## Project structure
 
-```
+```text
 blanket-run/
   backend/
-    template.yaml          AWS SAM template (API, Lambdas, DynamoDB tables)
-    samconfig.toml         deploy settings
+    template.yaml          AWS SAM template (API, 6 Lambdas, 4 DynamoDB tables, EventBridge)
+    samconfig.toml         deploy settings (stack blanket-run, region ap-south-1)
     src/
       common.py            shared helpers and validation
       auth.py              /auth/* signup, login, profile, JWT
@@ -139,15 +162,15 @@ cd frontend
 python -m http.server 8000
 ```
 
-Open http://localhost:8000/index.html#bundles.
+Open http://localhost:8000.
 
-Open the site from `localhost`. Opening `index.html` straight from the folder shows "Failed to fetch". Data is shared with everyone using the same backend, so use obvious test names.
+Open the site from `localhost` (not `file://`, which triggers CORS `"Failed to fetch"`).
 
 ## Deploy your own copy
 
-**Requirements:** an AWS account, the AWS CLI logged in, AWS SAM CLI, and Python.
+**Requirements:** an AWS account, AWS CLI v2 (`>= 2.43` for `amplifygen3`), AWS SAM CLI, and Python.
 
-### 1. Backend (API Gateway, Lambda, DynamoDB)
+### 1. Backend (API Gateway, Lambda, DynamoDB, EventBridge)
 
 ```powershell
 cd backend
@@ -155,7 +178,7 @@ sam build
 sam deploy --guided     # first time only; later just: sam deploy
 ```
 
-Choose region `ap-south-1` (or your own) and accept the defaults. When it finishes, copy the `ApiUrl` value from the outputs.
+Choose region `ap-south-1` (or your own) and accept the defaults. Copy the `ApiUrl` value from the stack outputs.
 
 ### 2. Point the frontend at your API
 
@@ -165,59 +188,59 @@ Edit `frontend/config.js`:
 const API = "https://YOUR-API-ID.execute-api.YOUR-REGION.amazonaws.com";
 ```
 
-### 3. Frontend (Amplify)
+### 3. Frontend (AWS Amplify Gen 3)
 
-Make a zip of the site files:
+Zip the *contents* of `frontend/` and deploy to Amplify:
 
 ```powershell
 Compress-Archive -Path frontend\* -DestinationPath $HOME\Desktop\blanket-run-site.zip -Force
+aws amplifygen3 deploy --app blanket-run --env production --prebuilt $HOME\Desktop\blanket-run-site.zip --region ap-south-1
 ```
 
-In the AWS Console, open **Amplify**, create an app with **Deploy without Git** (zip upload), and upload the zip. Wait for the deployment to show **Succeeded**, then open the app URL.
-
-Pushing to GitHub does not update the live site, because the zip upload is not connected to Git. After every frontend change, upload a new zip. After every backend change, run `sam build` and `sam deploy`.
+(You can also upload the zip directly in the **AWS Amplify Console** under *Deploy with .zip*.) Pushing to GitHub does not automatically update the Amplify site because it uses manual zip deployment.
 
 ## AWS services used, and why
 
 | Service | Why |
 |---|---|
-| **AWS Amplify** | Hosts the static website with HTTPS and no servers to manage |
-| **Amazon API Gateway (HTTP API)** | Public REST-style entry point, with CORS, routing to the right Lambda |
-| **AWS Lambda** | Runs the Python business logic (claim, deliver, validation) only when called |
-| **Amazon DynamoDB** | Stores bundles and requests. Its conditional writes make double claims impossible |
-| **AWS SAM / CloudFormation** | Defines the whole backend as code, so it deploys with two commands |
-| **AWS IAM** | Each Lambda can only touch its own table |
+| **AWS Amplify Gen 3** | Hosts the static web app over HTTPS with instant zip deployments |
+| **Amazon API Gateway (HTTP API)** | Public REST-style entry point with CORS, routing requests to Lambda |
+| **AWS Lambda** | Runs 6 serverless Python 3.14 functions (auth, bundles, shelters, collection points, matching, expiry) only when called |
+| **Amazon DynamoDB** | On-demand storage (`UsersTable`, `CollectionPointsTable`, `RequestsTable`, `BundlesTable`) with atomic conditional writes preventing double claims |
+| **Amazon EventBridge** | Triggers `release_expired.handler` every 15 minutes to release stale claims |
+| **AWS SAM / CloudFormation** | Defines the entire backend as code for repeatable deployments |
+| **AWS IAM** | Scopes each Lambda function to only the DynamoDB tables it needs |
 
-Everything is serverless and on-demand, so it costs almost nothing when idle.
+Everything is serverless and pay-per-use, costing virtually nothing while idle.
 
 ## Known limitations
 
-- No login. Identity is the name a volunteer types, and anyone can call the API.
-- Requests and bundles are matched by item name in the browser, not enforced by the backend.
-- `GET` endpoints use a full table `scan`, which is fine at demo size but not for large data.
-- Bundles cannot be deleted from the app.
+- `auth.py` uses a default fallback `AUTH_SECRET` if the environment variable is not configured; set a strong secret for real production deployments.
+- `GET` endpoints use full DynamoDB `scan` calls (appropriate at hackathon/community scale, not designed for very large datasets).
+- `shelters.py` currently adds `requestWarning` to `claimed` bundles (not `picked_up`).
+- Bundles cannot be deleted from the UI.
+- Leaflet map markers appear only for bundles/requests with saved GPS `lat`/`lng` coordinates (other records fall back to Google Maps address links).
 
 ## AI tools used
 
-Parts of this project were written with the help of AI coding assistants, as the hackathon rules require us to disclose:
+Parts of this project were built, tested, and documented with assistance from AI coding tools (disclosed per hackathon rules):
 
 - **Claude** (Anthropic)
 - **ChatGPT** (OpenAI)
+- **Antigravity** (Google DeepMind) — deployment, end-to-end verification, and documentation
 
-The team reviewed, tested and deployed all code.
+The team reviewed, tested, and deployed all code.
 
 ## Credits and licences
 
-Nothing is copied from templates or third-party code. The app uses:
-
 | Component | Licence |
 |---|---|
-| Python `boto3` and `botocore` (AWS SDK, provided by the Lambda runtime) | Apache 2.0 |
+| Python `boto3` and `botocore` (provided by AWS Lambda runtime) | Apache 2.0 |
 | AWS SAM CLI | Apache 2.0 |
-| System fonts and the 🧣 emoji (no font files shipped) | n/a |
-| Google Maps search links (plain URL, no API key, no Maps code) | n/a |
-
-This project is released under the MIT licence (see `LICENSE`).
+| [Leaflet](https://leafletjs.com/) & [OpenStreetMap](https://www.openstreetmap.org/) tiles | BSD-2-Clause / ODbL |
+| [Lucide Icons](https://lucide.dev/) | ISC |
+| Google Fonts (`Source Sans 3`, `Source Serif 4`) | OFL 1.1 |
+| Google Maps search/directions links (plain URLs, no API key) | n/a |
 
 ## Team
 
