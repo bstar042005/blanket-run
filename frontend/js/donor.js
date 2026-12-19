@@ -2,7 +2,7 @@
 
 let donorTab = "overview";
 let donorSelectedPoint = null;
-let donorExploreAll = false;
+let donorExploreAll = true;
 let donorSearch = "";
 
 async function renderDonorDashboard() {

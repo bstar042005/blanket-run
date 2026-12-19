@@ -2,7 +2,7 @@
 
 let volunteerTab = "matches";
 let volFilters = {
-  exploreNearby: false,
+  exploreNearby: true,
   item: "",
   maxDistance: "",
   urgency: "",
@@ -32,6 +32,7 @@ async function renderVolunteerDashboard() {
   const navItems = [
     ["overview", "layout-dashboard", "Dashboard"],
     ["matches", "sparkles", "Matched Pickups"],
+    ["requests", "clipboard-list", "Shelter Requests"],
     ["pickups", "truck", "My Pickups"],
     ["map", "map", "Map View"],
     ["profile", "user", "Profile"],
@@ -39,6 +40,7 @@ async function renderVolunteerDashboard() {
 
   let content;
   if (volunteerTab === "pickups") content = buildMyPickupsView(myPickups, myName);
+  else if (volunteerTab === "requests") content = buildVolunteerRequestsView(requests, bundles);
   else if (volunteerTab === "map") content = buildMapView(matches, bundles, requests, user, true);
   else if (volunteerTab === "profile") content = session?.user ? renderProfilePanel(user) : el("div", { class: "card" }, "Log in to edit your profile.");
   else if (volunteerTab === "overview") content = buildVolunteerOverview(matches, myPickups, bundles);
@@ -75,6 +77,8 @@ function buildVolunteerOverview(matches, myPickups, bundles) {
       el("div", { class: "who", style: "margin-top:14px" },
         el("button", { type: "button", class: "btn btn-primary", onclick: () => { volunteerTab = "matches"; renderVolunteerDashboard(); } },
           icon("sparkles", 18), "View Matched Pickups"),
+        el("button", { type: "button", class: "btn btn-secondary", onclick: () => { volunteerTab = "requests"; renderVolunteerDashboard(); } },
+          icon("clipboard-list", 18), "View Shelter Requests"),
         el("button", { type: "button", class: "btn btn-secondary", onclick: () => { volunteerTab = "map"; renderVolunteerDashboard(); } },
           icon("map", 18), "Open Map View")
       )
@@ -207,6 +211,54 @@ function buildMatchedPickupsView(matches, availableBundles, requests, user) {
       el("div", {}, listNode),
       buildMapView(matches, availableBundles, requests, user, false)
     )
+  );
+}
+
+function buildVolunteerRequestsView(requests, bundles) {
+  if (!requests.length) {
+    return el("div", { class: "empty" }, "No open shelter requests right now.");
+  }
+
+  const urgencyRank = { high: 0, medium: 1, low: 2 };
+  const sorted = [...requests].sort((a, b) =>
+    (urgencyRank[(a.urgency || "medium").toLowerCase()] ?? 1) - (urgencyRank[(b.urgency || "medium").toLowerCase()] ?? 1)
+  );
+
+  return el("div", { class: "list-stack" },
+    ...sorted.map(r => {
+      const urg = (r.urgency || "Medium").toLowerCase();
+      const norm = normalizeItem(r.item);
+      const matchingAvail = bundles
+        .filter(b => b.status === "available" && normalizeItem(b.item) === norm)
+        .reduce((s, b) => s + Number(b.qty || 0), 0);
+      const addr = [r.location, r.city, r.state].filter(Boolean).join(", ");
+
+      return el("div", { class: `row urgency-${urg}` },
+        el("div", { style: "flex:1;min-width:240px" },
+          el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
+            el("span", { class: "big" }, `${r.qty} × ${r.item}`),
+            el("span", { class: "pill " + urg }, `${r.urgency || "Medium"} urgency`),
+            el("span", { class: "pill " + (matchingAvail > 0 ? "available" : "claimed") },
+              matchingAvail > 0 ? `${matchingAvail} available nearby` : "Needs donor stock")
+          ),
+          el("div", { class: "meta", style: "margin-top:6px" },
+            el("strong", {}, "Shelter: "), r.shelter, addr ? ` — ${addr}` : ""),
+          r.requiredBy ? el("div", { class: "meta" }, `Needed by: ${r.requiredBy}`) : null
+        ),
+        el("div", { class: "who" },
+          el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onclick: () => {
+              volFilters.item = r.item ? r.item.charAt(0).toUpperCase() + r.item.slice(1).toLowerCase() : "";
+              volFilters.exploreNearby = true;
+              volunteerTab = "matches";
+              renderVolunteerDashboard();
+            }
+          }, icon("sparkles", 14), "View Matches")
+        )
+      );
+    })
   );
 }
 
