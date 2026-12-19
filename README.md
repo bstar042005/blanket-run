@@ -8,13 +8,13 @@ Built for the WeMakeDevs x AWS winter hackathon (17 to 20 December 2026), proble
 
 ## Who it is for
 
-| User | What they do |
+| Role | What they do |
 |---|---|
-| Volunteers | See available bundles, claim one, and mark it delivered |
-| Shelters | Post, change or cancel a request for what they need |
-| Coordinators at collection points | Add bundles of stock |
+| **Donors** | Browse nearby collection points (or add a custom location), submit winter donations, and track status |
+| **Volunteers** | View automatic donation-to-shelter matches, claim pickups safely, track `claimed → picked_up → delivered`, and view routes on a Leaflet map |
+| **Shelters** | Post, edit, and cancel requests with urgency levels and live fulfillment tracking |
 
-There is no login. A volunteer types their name once, and the app remembers it in the browser.
+Quick access to the original `#bundles` and `#requests` screens is also preserved in the top navigation bar.
 
 ## Screenshots
 
@@ -24,12 +24,12 @@ There is no login. A volunteer types their name once, and the app remembers it i
 
 ## Features
 
-- Bundles list with status (`available`, `claimed`, `delivered`) and impact counters
-- Claim a bundle, optionally saying which shelter request it is for
-- Mark delivered (only the volunteer who claimed it can do this)
-- Shelter requests: add, change and cancel, with a live "available / claimed / still needed" count
-- Collection points link to Google Maps
-- Lists refresh automatically every 5 seconds, so a claim on one phone appears on another
+- **Landing Page & Storytelling:** Hero section with live impact counters, 4-step *How It Works* flow, 4 storytelling cards, and role-specific registration cards
+- **Role-Based Authentication:** Sign up and log in as Donor, Volunteer, or Shelter (`PBKDF2-SHA256` password hashing + HMAC-SHA256 JWT tokens)
+- **Donor Dashboard:** City-filtered collection points, *Other Location* support, donation submission (`Blanket`, `Jacket`, `Sweater`, `Other`), and donation history
+- **Shelter Dashboard:** Create/edit/cancel requests with urgency (`Low`, `Medium`, `High`), required-by date, and live `available / claimed / remaining` tracking
+- **Volunteer Dashboard & Matching:** Automatic matching by item type, quantity, city, distance, and urgency, with atomic pickup claims (`HTTP 409` on duplicate claim), `picked_up` / `delivered` lifecycle, notifications, and an interactive **Leaflet + OpenStreetMap** route map
+- **Auto-Refresh:** Active views refresh every 5 seconds without interrupting typing or form edits
 
 ## Architecture
 
@@ -84,30 +84,50 @@ Base URL: the `ApiUrl` output of the deployed stack. All responses are JSON.
 | Method and path | Purpose | Errors |
 |---|---|---|
 | `GET /bundles` | List bundles | none |
-| `POST /bundles` | Add a bundle `{point, item, qty}` | 400 invalid input |
-| `POST /bundles/{id}/claim` | Claim `{name}`, optional `{requestId, shelter}` | 400 no name, **409** not available |
+| `POST /bundles` | Add a bundle `{point, item, qty, ...}` | 400 invalid input |
+| `POST /bundles/{id}/claim` | Claim `{name}`, optional `{requestId, shelter, volunteerId}` | 400 no name, **409** not available |
+| `POST /bundles/{id}/pickup` | Mark picked up `{name}` | 400 no name, 409 not claimed or wrong volunteer |
 | `POST /bundles/{id}/deliver` | Mark delivered `{name}` | 400 no name, 409 not claimed or wrong volunteer |
 | `GET /requests` | List shelter requests | none |
-| `POST /requests` | Add a request `{shelter, item, qty}`; add `id` to change an existing one | 400 invalid input |
+| `POST /requests` | Add/update a request `{shelter, item, qty, urgency?, requiredBy?, location?}` | 400 invalid input |
 | `DELETE /requests/{id}` | Cancel a request | 404 already gone |
+| `POST /auth/signup` | Register Donor, Volunteer, or Shelter | 400 validation, 409 duplicate email |
+| `POST /auth/login` | Log in and receive JWT token | 401 invalid credentials |
+| `GET /auth/me` | Fetch current user profile | 401 unauthorized |
+| `POST /auth/profile` | Update user profile | 401 unauthorized |
+| `GET /collection-points` | List collection points (optional `?city=`) | none |
+| `POST /collection-points` | Add a collection point | 400 invalid input |
+| `GET /matches` | Ranked donation-to-shelter matches | none |
 
 ## Project structure
 
 ```
 blanket-run/
   backend/
-    template.yaml        AWS SAM template (API, 2 Lambdas, 2 tables)
-    samconfig.toml       deploy settings
+    template.yaml          AWS SAM template (API, Lambdas, DynamoDB tables)
+    samconfig.toml         deploy settings
     src/
-      common.py          shared helpers and validation
-      shelters.py        /requests handler
-      bundles.py         /bundles handler
+      common.py            shared helpers and validation
+      auth.py              /auth/* signup, login, profile, JWT
+      collection_points.py /collection-points handler
+      shelters.py          /requests handler + claim warnings
+      bundles.py           /bundles handler + atomic claim/pickup/deliver
+      matching.py          /matches ranking engine
+      release_expired.py   scheduled stale-claim release
   frontend/
-    index.html           page shell and menu
-    style.css            styles
-    app.js               screens and logic (plain JavaScript, no framework)
-    config.js            the backend API address
-  docs/screenshots/      images used in this README
+    index.html             page shell, Leaflet, Lucide icons, scripts
+    style.css              NGO community relief design system
+    config.js              backend API Gateway URL
+    app.js                 router, auto-refresh, legacy #bundles & #requests
+    js/
+      api.js               API client, session, matching, notifications
+      landing.js           navbar, hero, how-it-works, storytelling, footer
+      auth.js              signup, login, profile, dashboard shell
+      donor.js             Donor dashboard & collection points
+      shelter.js           Shelter dashboard & request management
+      volunteer.js         Volunteer matching, pickups, & Leaflet map
+    public/images/         local NGO photography assets
+  docs/screenshots/        images used in this README
 ```
 
 ## Run it locally
