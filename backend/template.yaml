@@ -18,6 +18,8 @@ Globals:
       Variables:
         REQUESTS_TABLE: !Ref RequestsTable
         BUNDLES_TABLE: !Ref BundlesTable
+        USERS_TABLE: !Ref UsersTable
+        COLLECTION_POINTS_TABLE: !Ref CollectionPointsTable
 
 Resources:
   Api:
@@ -26,7 +28,7 @@ Resources:
       CorsConfiguration:
         AllowOrigins: ['*']
         AllowMethods: [GET, POST, DELETE]
-        AllowHeaders: [content-type]
+        AllowHeaders: [content-type, authorization]
 
   RequestsTable:
     Type: AWS::Serverless::SimpleTable
@@ -34,6 +36,16 @@ Resources:
       PrimaryKey: {Name: id, Type: String}
 
   BundlesTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      PrimaryKey: {Name: id, Type: String}
+
+  UsersTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      PrimaryKey: {Name: id, Type: String}
+
+  CollectionPointsTable:
     Type: AWS::Serverless::SimpleTable
     Properties:
       PrimaryKey: {Name: id, Type: String}
@@ -72,9 +84,58 @@ Resources:
         Claim:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Path: '/bundles/{id}/claim', Method: POST}
+        Pickup:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: '/bundles/{id}/pickup', Method: POST}
         Deliver:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Path: '/bundles/{id}/deliver', Method: POST}
+
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: auth.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref UsersTable}
+      Events:
+        Signup:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /auth/signup, Method: POST}
+        Login:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /auth/login, Method: POST}
+        Me:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /auth/me, Method: GET}
+        Profile:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /auth/profile, Method: POST}
+
+  CollectionPointsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: collection_points.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref CollectionPointsTable}
+      Events:
+        List:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /collection-points, Method: GET}
+        Create:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /collection-points, Method: POST}
+
+  MatchingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: matching.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref BundlesTable}
+        - DynamoDBReadPolicy: {TableName: !Ref RequestsTable}
+      Events:
+        List:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /matches, Method: GET}
 
   ReleaseExpiredFunction:
     Type: AWS::Serverless::Function

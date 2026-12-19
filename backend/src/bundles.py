@@ -18,6 +18,8 @@ def handler(event, context):
         return reply(200, table.scan()["Items"])
     if path.endswith("/claim"):
         return claim(event)
+    if path.endswith("/pickup"):
+        return pickup(event)
     if path.endswith("/deliver"):
         return deliver(event)
     return add(event)
@@ -31,8 +33,23 @@ def add(event):
     if not point or not item or not valid_qty(qty):
         return reply(400, {"error": "Send point, item and a whole-number qty"})
 
-    record = {"id": str(uuid.uuid4()), "point": point, "item": item,
-              "qty": qty, "status": "available"}
+    record = {
+        "id": str(uuid.uuid4()),
+        "point": point,
+        "item": item,
+        "qty": qty,
+        "availableQty": qty,
+        "status": "available",
+        "createdAt": int(time.time()),
+    }
+    for opt in ("donorId", "donorName", "collectionPointId", "city", "state", "address", "landmark", "description", "pickupDate"):
+        val = clean_text(body.get(opt))
+        if val:
+            record[opt] = val
+    if isinstance(body.get("lat"), (int, float)) and isinstance(body.get("lng"), (int, float)):
+        record["lat"] = str(body["lat"])
+        record["lng"] = str(body["lng"])
+
     table.put_item(Item=record)
     return reply(200, record)
 
@@ -59,6 +76,11 @@ def claim(event):
         values[":rid"] = request_id
         values[":shelter"] = clean_text(body.get("shelter"))
 
+    volunteer_id = clean_text(body.get("volunteerId"))
+    if volunteer_id:
+        update += ", volunteerId = :vid"
+        values[":vid"] = volunteer_id
+
     return change(
         event,
         update=update,
@@ -68,15 +90,28 @@ def claim(event):
     )
 
 
+def pickup(event):
+    name = clean_text(read_body(event).get("name"))
+    if not name:
+        return reply(400, {"error": "Send your name"})
+    return change(
+        event,
+        update="SET #s = :new, pickedUpAt = :now",
+        condition="#s = :old AND claimedBy = :name",
+        values={":new": "picked_up", ":old": "claimed", ":name": name, ":now": int(time.time())},
+        error="Only the volunteer who claimed it can mark it picked up",
+    )
+
+
 def deliver(event):
     name = clean_text(read_body(event).get("name"))
     if not name:
         return reply(400, {"error": "Send your name"})
     return change(
         event,
-        update="SET #s = :new",
-        condition="#s = :old AND claimedBy = :name",
-        values={":new": "delivered", ":old": "claimed", ":name": name},
+        update="SET #s = :new, deliveredAt = :now",
+        condition="(#s = :claimed OR #s = :picked) AND claimedBy = :name",
+        values={":new": "delivered", ":claimed": "claimed", ":picked": "picked_up", ":name": name, ":now": int(time.time())},
         error="Only the volunteer who claimed it can mark it delivered",
     )
 
