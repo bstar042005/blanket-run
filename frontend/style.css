@@ -226,7 +226,7 @@ button:disabled, .btn:disabled { opacity: 0.55; cursor: not-allowed; }
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 32px;
+  margin-bottom: 0;
 }
 
 .hero-image-wrap {

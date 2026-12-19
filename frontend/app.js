@@ -19,7 +19,6 @@ function startRefresh(view) {
 
     if (view === "bundles") loadBundles();
     else if (view === "requests") loadRequests();
-    else if (view === "home") loadLandingImpact();
     else if (view === "volunteer" && volunteerTab === "matches") renderVolunteerDashboard();
     else if (view === "shelter" && shelterTab !== "add") renderShelterDashboard();
   }, 5000);

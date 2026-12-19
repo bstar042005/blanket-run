@@ -84,18 +84,6 @@ function renderFooter() {
   );
 }
 
-async function loadLandingImpact() {
-  const box = document.getElementById("impact");
-  if (!box) return;
-  try {
-    const response = await api("/bundles");
-    const items = Array.isArray(response) ? response : (response?.value || []);
-    box.replaceChildren(...impactCards(computeImpact(items)));
-  } catch (e) {
-    // keep placeholder dashes if offline
-  }
-}
-
 function renderLanding(scrollTarget = null) {
   const app = document.getElementById("app");
   const session = getSession();
@@ -110,9 +98,7 @@ function renderLanding(scrollTarget = null) {
         el("div", { class: "hero-cta" },
           el("a", { class: "btn btn-primary", href: startHref }, "Get Started", icon("arrow-right", 18)),
           el("a", { class: "btn btn-secondary", href: "#how-it-works" }, "Learn More")
-        ),
-        el("div", { id: "impact", class: "impact", "aria-live": "polite" },
-          ...impactCards({ delivered: "–", available: "–", claimed: "–" }))
+        )
       ),
       el("div", { class: "hero-image-wrap" },
         el("img", {
@@ -240,7 +226,6 @@ function renderLanding(scrollTarget = null) {
 
   app.replaceChildren(hero, howItWorks, storytelling, joinSection, aboutSection);
   refreshIcons();
-  loadLandingImpact();
 
   if (scrollTarget) {
     const target = document.getElementById(scrollTarget);
