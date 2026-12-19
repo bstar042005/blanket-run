@@ -40,6 +40,18 @@ def handler(event, context):
         "item": item,
         "qty": qty,
     }
+    for opt in ("shelterId", "urgency", "requiredBy", "location", "city", "state"):
+        val = clean_text(body.get(opt))
+        if val:
+            record[opt] = val
+    if isinstance(body.get("lat"), (int, float)) and isinstance(body.get("lng"), (int, float)):
+        record["lat"] = str(body["lat"])
+        record["lng"] = str(body["lng"])
+    if previous and previous.get("createdAt"):
+        record["createdAt"] = previous["createdAt"]
+    else:
+        import time
+        record["createdAt"] = int(time.time())
 
     table.put_item(Item=record)
 
