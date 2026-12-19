@@ -1,4 +1,4 @@
-# 🧣 Blanket Run
+# Blanket Run
 
 Live demo: https://blanket-run-s1n0yn.amplify.app
 
